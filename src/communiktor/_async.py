@@ -80,22 +80,29 @@ class AsyncCommuniktor:
         return used
 
     async def request(
-        self, method: Literal["GET", "POST", "DELETE"], path: str, values: Mapping[str, Any] | None = None
+        self,
+        method: Literal["GET", "POST", "DELETE"],
+        path: str,
+        values: Mapping[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
     ) -> Any:
         """Any call of the API, for what has no method here yet. Gives the ``data`` of the answer.
 
-        A call is never repeated by itself: a message could leave twice.
+        A call is never repeated by itself: a message could leave twice. With an
+        ``idempotency_key`` of yours, the same request is done once (24 hours).
         """
         if not path.startswith("/"):
             # Anything else could name another host, and give it the key: "@other.com".
             raise CommuniktorError('A path starts with "/", such as /account.')
+        headers = {**self._headers, **_shared.key_header(idempotency_key)}
         cleaned = _shared.clean(values or {})
         given: dict[str, Any] = {"json": cleaned} if method == "POST" else {"params": cleaned}
         try:
             response = await self._http.request(
                 method,
                 self._base_url + path,
-                headers=self._headers,
+                headers=headers,
                 timeout=self._timeout,
                 follow_redirects=False,  # The key and the message would go to another host.
                 **given,
@@ -142,10 +149,16 @@ class _AsyncResource:
         self._client = client
 
     async def _call(
-        self, method: Literal["GET", "POST", "DELETE"], path: str, instance: str | None, values: Mapping[str, Any] = {}
+        self,
+        method: Literal["GET", "POST", "DELETE"],
+        path: str,
+        instance: str | None,
+        values: Mapping[str, Any] = {},
+        idempotency_key: str | None = None,
     ) -> Any:
         """A call about one number."""
-        return await self._client.request(method, path, {"instance": self._client.instance_or(instance), **values})
+        values = {"instance": self._client.instance_or(instance), **values}
+        return await self._client.request(method, path, values, idempotency_key=idempotency_key)
 
 
 class AsyncMessages(_AsyncResource):
@@ -157,7 +170,9 @@ class AsyncMessages(_AsyncResource):
     - ``instance``: the number that sends, the one of the client by default;
     - ``sends_at``: sends later, a ``datetime`` with a time zone or an ISO 8601 text;
     - ``reply_to``: the message this one answers, the id of a received or of a sent one;
-    - ``metadata``: yours, given back in the webhooks of this message.
+    - ``metadata``: yours, given back in the webhooks of this message;
+    - ``idempotency_key``: yours, 1 to 255 characters such as an order number. For 24 hours,
+      the same message with the same key leaves once.
     """
 
     async def _send(
@@ -168,10 +183,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None,
         metadata: Metadata | None,
         group: bool,
+        idempotency_key: str | None,
         values: Mapping[str, Any],
     ) -> str:
         common = {"sendsAt": sends_at, "replyTo": reply_to, "metadata": metadata, "group": group or None}
-        data = await self._call("POST", f"/messages/{kind}", instance, {**values, **common})
+        data = await self._call("POST", f"/messages/{kind}", instance, {**values, **common}, idempotency_key)
         if not data or not data.get("message"):
             raise CommuniktorError(
                 "The answer could not be read. The message may have left: check before you send it again.", 200
@@ -188,9 +204,10 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         values = {"receiver": receiver, "text": text}
-        return await self._send("text", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("text", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def template(
         self,
@@ -206,6 +223,7 @@ class AsyncMessages(_AsyncResource):
         sends_at: Date | None = None,
         reply_to: str | None = None,
         metadata: Metadata | None = None,
+        idempotency_key: str | None = None,
     ) -> str:
         """A template approved by Meta. Official numbers only: the way to write first to someone.
 
@@ -223,7 +241,7 @@ class AsyncMessages(_AsyncResource):
             "buttons": [{"index": index, "value": value} for index, value in (buttons or {}).items()] or None,
             "values": values or None,
         }
-        return await self._send("template", instance, sends_at, reply_to, metadata, False, body)
+        return await self._send("template", instance, sends_at, reply_to, metadata, False, idempotency_key, body)
 
     async def image(
         self,
@@ -237,10 +255,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         """``url`` is the public link of the file. With ``view_once``, the receiver can open it only once."""
         values = {"receiver": receiver, "url": url, "caption": caption, "viewOnce": view_once}
-        return await self._send("image", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("image", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def video(
         self,
@@ -256,6 +275,7 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         """``as_gif`` plays in a loop without sound, ``as_note`` makes a round video note."""
         values = {
@@ -266,7 +286,7 @@ class AsyncMessages(_AsyncResource):
             "asNote": as_note,
             "viewOnce": view_once,
         }
-        return await self._send("video", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("video", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def audio(
         self,
@@ -280,10 +300,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         """``as_note`` makes a voice note."""
         values = {"receiver": receiver, "url": url, "asNote": as_note, "viewOnce": view_once}
-        return await self._send("audio", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("audio", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def document(
         self,
@@ -298,10 +319,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         """``filename`` is the name shown to the receiver."""
         values = {"receiver": receiver, "url": url, "filename": filename, "caption": caption, "viewOnce": view_once}
-        return await self._send("document", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("document", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def location(
         self,
@@ -316,10 +338,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         place = _shared.clean({"latitude": latitude, "longitude": longitude, "name": name, "address": address})
         values = {"receiver": receiver, "location": place}
-        return await self._send("location", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("location", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def contact(
         self,
@@ -332,10 +355,11 @@ class AsyncMessages(_AsyncResource):
         reply_to: str | None = None,
         metadata: Metadata | None = None,
         group: bool = False,
+        idempotency_key: str | None = None,
     ) -> str:
         """``name`` is shown on the message: the full name of the contact by default."""
         values = {"receiver": receiver, "name": name or contact["fullname"], "contact": contact}
-        return await self._send("vcard", instance, sends_at, reply_to, metadata, group, values)
+        return await self._send("vcard", instance, sends_at, reply_to, metadata, group, idempotency_key, values)
 
     async def cancel(self, message: str, *, instance: str | None = None) -> None:
         """Cancels a scheduled message. Refused with 404 once it left."""
@@ -410,11 +434,13 @@ class AsyncOtpCodes(_AsyncResource):
         message: str | None = None,
         template: str | None = None,
         metadata: Metadata | None = None,
+        idempotency_key: str | None = None,
     ) -> Otp:
         """Sends a code: ``length`` digits (6), valid ``expires_in`` seconds (600), with ``max_attempts`` tries (5).
 
         ``brand`` and ``message`` (your text, with {code}) are for linked
-        numbers, ``template`` for official ones.
+        numbers, ``template`` for official ones. For 24 hours, the same request
+        with the same ``idempotency_key``, yours, sends one code.
         """
         values = {
             "receiver": receiver,
@@ -428,7 +454,7 @@ class AsyncOtpCodes(_AsyncResource):
             "template": template,
             "metadata": metadata,
         }
-        return cast(Otp, await self._client.request("POST", "/otp/send", values))
+        return cast(Otp, await self._client.request("POST", "/otp/send", values, idempotency_key=idempotency_key))
 
     async def verify(self, otp: str, code: str) -> OtpResult:
         """A wrong code is not an error: look at ``verified``."""
@@ -447,11 +473,13 @@ class AsyncPaymentLinks(_AsyncResource):
         confirmation_message: str | None = None,
         send: bool | None = None,
         metadata: Metadata | None = None,
+        idempotency_key: str | None = None,
     ) -> CreatedPaymentLink:
         """Creates a mobile money link and, when it has a receiver, sends it.
 
         ``amount`` is in CFA francs (XAF). ``confirmation_message`` is sent to
         the customer once paid, and ``send=False`` creates the link without sending it.
+        For 24 hours, the same request with the same ``idempotency_key``, yours, makes one link.
         """
         values = {
             "amount": amount,
@@ -462,7 +490,7 @@ class AsyncPaymentLinks(_AsyncResource):
             "send": send,
             "metadata": metadata,
         }
-        return cast(CreatedPaymentLink, await self._call("POST", "/payment-links", instance, values))
+        return cast(CreatedPaymentLink, await self._call("POST", "/payment-links", instance, values, idempotency_key))
 
     async def get(self, link: str, *, instance: str | None = None) -> PaymentLink:
         """By its identifier or its code."""

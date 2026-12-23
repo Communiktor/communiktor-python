@@ -12,7 +12,7 @@ import httpx
 
 from .errors import CommuniktorError
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 Date = datetime | str
 
 
@@ -38,6 +38,16 @@ def headers(api_key: str) -> dict[str, str]:
         # It goes in a header: what cannot be there would be shown in the error of httpx.
         raise CommuniktorError("This API key holds a line break or another character that no key has.")
     return {"Accept": "application/json", "X-API-KEY": api_key, "User-Agent": f"communiktor-python/{VERSION}"}
+
+
+def key_header(idempotency_key: str | None) -> dict[str, str]:
+    if idempotency_key is None:
+        return {}
+    if not (idempotency_key.isascii() and idempotency_key.isprintable() and 1 <= len(idempotency_key) <= 255):
+        raise CommuniktorError(
+            "An idempotency key has 1 to 255 characters, without accents: an order number or a UUID for example."
+        )
+    return {"Idempotency-Key": idempotency_key}
 
 
 def read(response: httpx.Response) -> Any:

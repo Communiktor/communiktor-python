@@ -182,10 +182,34 @@ except CommuniktorError as error:
 | 401 | Wrong key or number, or no active subscription. |
 | 402 | Not enough message credit. |
 | 404 | Not found, or already sent. |
-| 422 | A value is missing or wrong. |
+| 409 | The first request with the same key is still running: wait, then send it again. |
+| 422 | A value is missing or wrong, or the key was used for something else. |
 | 429, 503 | Too many requests, or too busy: wait, then send it again. |
 
-The library never sends a request again by itself, so a message cannot leave twice. If you want to, look at `error.uncertain` first: when it is true, the message may have left without us knowing; when it is false, nothing left.
+The library never sends a request again by itself. When the answer is lost, look at `error.uncertain`: when it is true, the message may have left without us knowing; when it is false, nothing left.
+
+### Send it again without sending it twice
+
+Give the message a key of yours, 1 to 255 characters. For 24 hours, the same message with the same key leaves once, so you can send it again after a lost answer:
+
+```python
+import time
+
+
+def send() -> str:
+    return wa.messages.text("237690000000", "Order 1024 is ready.", idempotency_key="order-1024-ready")
+
+
+try:
+    send()
+except CommuniktorError as error:
+    if not error.uncertain:
+        raise
+    time.sleep(2)
+    send()  # if the first one left, nothing more leaves
+```
+
+`wa.otp.send` and `wa.payment_links.create` take one too. Take a new key for each new message: the same one with another content is refused with 422.
 
 ## Also
 

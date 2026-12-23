@@ -69,6 +69,42 @@ def test_sends_a_text_and_gives_its_identifier() -> None:
     assert call.headers["User-Agent"].startswith("communiktor-python/")
 
 
+def test_a_key_goes_in_a_header_for_all_that_is_sent() -> None:
+    api = Api(*[SENT] * 12)
+    wa, key = api.client(), "order 1024"
+    wa.messages.text("1", "Hello", idempotency_key=key)
+    wa.messages.template("1", "a", "fr", idempotency_key=key)
+    wa.messages.image("1", "u", idempotency_key=key)
+    wa.messages.video("1", "u", idempotency_key=key)
+    wa.messages.audio("1", "u", idempotency_key=key)
+    wa.messages.document("1", "u", idempotency_key=key)
+    wa.messages.location("1", 1, 2, idempotency_key=key)
+    wa.messages.contact("1", {"fullname": "Awa", "phone": "2"}, idempotency_key=key)
+    wa.otp.send("1", idempotency_key=key)
+    wa.payment_links.create(500, "a", idempotency_key=key)
+    wa.request("POST", "/messages/text", {"receiver": "1"}, idempotency_key=key)
+    assert [call.headers.get("Idempotency-Key") for call in api.calls] == [key] * 11
+    assert not any(b"dempotency" in call.content for call in api.calls)
+
+    wa.messages.text("1", "Hello")
+    assert "Idempotency-Key" not in api.calls[11].headers
+
+
+@pytest.mark.parametrize("key", ["", "commandé", "a\r\nX-Other: 1", "a\n", "a" * 256])
+def test_a_key_that_cannot_be_sent_is_refused_before_calling(key: str) -> None:
+    api = Api()
+    error = caught(lambda: api.client().messages.text("1", "Hello", idempotency_key=key))
+    assert "1 to 255" in str(error)
+    assert not error.uncertain
+    assert api.calls == []
+
+
+def test_the_first_request_with_a_key_can_still_be_running() -> None:
+    api = Api(refusal(409, "Still running"))
+    error = caught(lambda: api.client().messages.text("1", "Hello", idempotency_key="a"))
+    assert (error.status, error.uncertain) == (409, True)
+
+
 def test_a_call_can_use_another_number() -> None:
     api = Api(SENT)
     api.client(None).messages.text("1", "Hello", instance="OTHER")
