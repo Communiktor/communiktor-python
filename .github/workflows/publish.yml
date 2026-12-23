@@ -1,0 +1,22 @@
+# Runs when a release is published on GitHub. The tag is the version: v1.0.0.
+# No secret to keep: PyPI trusts this workflow (see its trusted publishers).
+name: Publish
+
+on:
+    release:
+        types: [published]
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        environment: release
+        permissions:
+            contents: read
+            id-token: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: astral-sh/setup-uv@v10.4.2
+            - run: uv run pytest
+            - run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+            - run: uv build
+            - uses: pypa/gh-action-pypi-publish@release/v1
