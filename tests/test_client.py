@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -80,6 +82,61 @@ def test_says_what_is_missing_before_calling() -> None:
     late = datetime(2027, 1, 5, 9)
     assert "time zone" in caught(lambda: api.client().messages.text("1", "Hello", sends_at=late)).message
     assert api.calls == []
+
+
+def moved(request: httpx.Request) -> httpx.Response:
+    """Sends everything elsewhere, but the request for the address of a file."""
+    if request.url.host == "other.test":
+        raise AssertionError("followed")
+    if request.url.path == "/files":
+        file = {"url": "x", "expiresAt": "y", "upload": {"url": "https://storage.test/put"}}
+        return httpx.Response(200, json={"success": True, "data": file})
+    return httpx.Response(307, headers={"Location": "https://other.test/taken"}, json={"success": True})
+
+
+def test_a_redirect_is_not_followed_even_when_the_http_client_would() -> None:
+    client = Communiktor(
+        "key", "SHOP", http_client=httpx.Client(transport=httpx.MockTransport(moved), follow_redirects=True)
+    )
+    calls = (client.account, lambda: client.messages.text("1", "Hello"), lambda: client.files.upload("a.pdf", b"abc"))
+    assert [caught(call).status for call in calls] == [307, 307, 307]
+
+    async def visit() -> None:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(moved), follow_redirects=True)
+        async with AsyncCommuniktor("key", "SHOP", http_client=http) as client:
+            for call in (client.account(), client.messages.text("1", "Hello"), client.files.upload("a.pdf", b"abc")):
+                with pytest.raises(CommuniktorError) as info:
+                    await call
+                assert info.value.status == 307
+
+    asyncio.run(visit())
+
+
+def test_a_path_cannot_name_another_host() -> None:
+    api = Api()
+    for path in ("@other.test/x", ".other.test/x", ":1@other.test/x", "account", ""):
+        refused = caught(lambda path=path: api.client().request("GET", path))  # type: ignore[misc]
+        assert (refused.status, refused.uncertain) == (0, False)
+        assert 'starts with "/"' in refused.message
+    assert api.calls == []
+
+
+def test_neither_the_key_nor_the_address_of_a_file_is_shown(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    file = {"url": "x", "expiresAt": "y", "upload": {"url": "https://storage.test/put?signature=secret-1"}}
+    api = Api((200, file), (200, ""), (200, file), httpx.ConnectError("refused"), httpx.ReadTimeout("late"))
+    client = Communiktor("secret-key", "SHOP", http_client=httpx.Client(transport=httpx.MockTransport(api)))
+    client.files.upload("a.pdf", b"abc")
+    errors = [caught(lambda: client.files.upload("a.pdf", b"abc")), caught(client.account)]
+    assert "https://storage.test/put " in caplog.text  # still there, without its signature
+    shown = caplog.text + repr(client)
+    for error in errors:
+        assert (error.__cause__, error.__context__) == (None, None)
+        shown += "".join(traceback.format_exception(error))
+    assert "secret-" not in shown
+
+    for key in ("secret-key\r\nX-Other: 1", "secret-key\n", "secret-kéy"):
+        assert "secret-k" not in caught(lambda key=key: Communiktor(key)).message  # type: ignore[misc]
 
 
 def test_puts_templates_locations_and_contacts_in_the_shape_of_the_api() -> None:

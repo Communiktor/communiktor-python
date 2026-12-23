@@ -27,11 +27,20 @@ def test_reads_an_event_that_comes_from_communiktor() -> None:
         (BODY.replace("SHOP", "EVIL"), sign(BODY), SECRET),
         (BODY, sign(BODY, secret="whsec_other"), SECRET),
         (BODY, sign(BODY, time.time() - 400), SECRET),
+        *((BODY, f"t={'9' * digits},v1={'0' * 64}", SECRET) for digits in (16, 400, 5000)),
         (BODY, None, SECRET),
         (BODY, sign(BODY) + "\n", SECRET),
         (BODY, sign(BODY, secret=""), ""),
     ],
-    ids=["changed", "another secret", "too old", "not signed", "badly written", "no secret set"],
+    ids=[
+        "changed",
+        "another secret",
+        "too old",
+        *("16 digits", "400 digits", "5000 digits"),
+        "not signed",
+        "badly written",
+        "no secret set",
+    ],
 )
 def test_refuses_any_other(body: str, signature: str | None, secret: str) -> None:
     with pytest.raises(SignatureError):

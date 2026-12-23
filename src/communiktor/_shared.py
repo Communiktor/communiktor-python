@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import logging
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
@@ -31,6 +34,9 @@ def _date(value: datetime) -> str:
 def headers(api_key: str) -> dict[str, str]:
     if not api_key:
         raise CommuniktorError("Give your API key: Communiktor(api_key).")
+    if not (api_key.isascii() and api_key.isprintable()):
+        # It goes in a header: what cannot be there would be shown in the error of httpx.
+        raise CommuniktorError("This API key holds a line break or another character that no key has.")
     return {"Accept": "application/json", "X-API-KEY": api_key, "User-Agent": f"communiktor-python/{VERSION}"}
 
 
@@ -42,7 +48,7 @@ def read(response: httpx.Response) -> Any:
         answer = None  # Not from the API: a proxy on the way.
     if not isinstance(answer, dict):
         answer = {}
-    if response.status_code >= 400 or answer.get("success") is not True:
+    if not response.is_success or answer.get("success") is not True:
         raise CommuniktorError(
             answer.get("message") or f"Communiktor answered {response.status_code}.", response.status_code
         )
@@ -54,16 +60,43 @@ def upload_timeout(timeout: float, content: bytes) -> float:
     return timeout + len(content) / 50_000
 
 
-def not_sent(status: int = 0) -> CommuniktorError:
-    said = f" ({status})" if status else ""
+_uploading = ContextVar("communiktor_uploading", default=False)
+
+
+@contextmanager
+def address_not_logged() -> Iterator[None]:
+    """httpx logs the address of each request, and whoever has the one of an upload can send a file there."""
+    token = _uploading.set(True)
+    try:
+        yield
+    finally:
+        _uploading.reset(token)
+
+
+def _without_signature(record: logging.LogRecord) -> bool:
+    if _uploading.get() and isinstance(record.args, tuple):
+        record.args = tuple(arg.copy_with(query=None) if isinstance(arg, httpx.URL) else arg for arg in record.args)
+    return True
+
+
+logging.getLogger("httpx").addFilter(_without_signature)
+
+
+def reason(error: httpx.TransportError) -> str:
+    return str(error) or type(error).__name__
+
+
+def not_sent(why: str, status: int = 0) -> CommuniktorError:
     return CommuniktorError(
-        f"The file could not be sent{said}. No message left: you can try again.", status, uncertain=False
+        f"The file could not be sent ({why}). No message left: you can try again.", status, uncertain=False
     )
 
 
 def no_answer(error: httpx.TransportError) -> CommuniktorError:
     if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-        return CommuniktorError(f"Communiktor could not be reached: {error}")
+        return CommuniktorError(f"Communiktor could not be reached: {reason(error)}")
     return CommuniktorError(
-        "No answer from Communiktor. The request may have been taken: check before you send it again.", uncertain=True
+        "No answer from Communiktor. The request may have been taken: check before you send it again. "
+        f"({reason(error)})",
+        uncertain=True,
     )

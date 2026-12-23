@@ -21,7 +21,7 @@ def verify_webhook(body: bytes | str, signature: str | None, secret: str, *, tol
     raw = body.encode() if isinstance(body, str) else body
     if not secret:
         raise SignatureError("The secret of the webhook is missing.")
-    parts = re.fullmatch(r"t=([0-9]+),v1=([0-9a-f]{64})", signature or "")
+    parts = re.fullmatch(r"t=([0-9]{1,15}),v1=([0-9a-f]{64})", signature or "")
     if not parts:
         raise SignatureError("The signature is missing or cannot be read.")
     if abs(time.time() - int(parts[1])) > tolerance:

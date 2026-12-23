@@ -86,29 +86,44 @@ class AsyncCommuniktor:
 
         A call is never repeated by itself: a message could leave twice.
         """
+        if not path.startswith("/"):
+            # Anything else could name another host, and give it the key: "@other.com".
+            raise CommuniktorError('A path starts with "/", such as /account.')
         cleaned = _shared.clean(values or {})
         given: dict[str, Any] = {"json": cleaned} if method == "POST" else {"params": cleaned}
         try:
             response = await self._http.request(
-                method, self._base_url + path, headers=self._headers, timeout=self._timeout, **given
+                method,
+                self._base_url + path,
+                headers=self._headers,
+                timeout=self._timeout,
+                follow_redirects=False,  # The key and the message would go to another host.
+                **given,
             )
         except httpx.TransportError as error:
-            raise _shared.no_answer(error) from error
-        return _shared.read(response)
+            lost = _shared.no_answer(error)
+        else:
+            return _shared.read(response)
+        raise lost  # Out of the except, without the error of httpx: it holds the key.
 
     async def _store(self, url: str, content: bytes) -> None:
         """Sends a file to the address the API gave for it: straight to the storage, without the API key."""
         try:
-            response = await self._http.put(
-                url,
-                content=content,
-                headers={"Content-Type": "application/octet-stream"},
-                timeout=_shared.upload_timeout(self._timeout, content),
-            )
+            with _shared.address_not_logged():
+                response = await self._http.put(
+                    url,
+                    content=content,
+                    headers={"Content-Type": "application/octet-stream"},
+                    timeout=_shared.upload_timeout(self._timeout, content),
+                    follow_redirects=False,
+                )
         except httpx.TransportError as error:
-            raise _shared.not_sent() from error
-        if not response.is_success:
-            raise _shared.not_sent(response.status_code)
+            lost = _shared.not_sent(_shared.reason(error))
+        else:
+            if response.is_success:
+                return
+            lost = _shared.not_sent(str(response.status_code), response.status_code)
+        raise lost  # Out of the except too: the error of httpx holds the address.
 
     async def aclose(self) -> None:
         await self._http.aclose()
